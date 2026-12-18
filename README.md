@@ -34,12 +34,5 @@ Pilih kertas A5, skala 100%, matikan "Headers and footers" dan nyalakan "Backgro
 - `src/pages`: daftar nota, form nota, cetak, harga, kategori & size
 - `src/components/NotaSheet.tsx`: tata letak nota cetak
 
-## Deploy ke Vercel
-1. Unggah proyek ke GitHub (tanpa `node_modules`, `dist`, dan `.env`).
-2. Di vercel.com: *Add New → Project*, impor repo. Framework otomatis terdeteksi sebagai Vite (Build `npm run build`, Output `dist`).
-3. Di *Environment Variables* tambahkan `VITE_SUPABASE_URL` dan `VITE_SUPABASE_ANON_KEY`, lalu *Deploy*.
-4. Di Supabase: *Authentication → URL Configuration*, isi Site URL dengan alamat Vercel Anda.
-Aplikasi memakai HashRouter, jadi tidak perlu pengaturan rewrite.
-
 ## Pembaruan database untuk fitur DP
 Jika database Supabase sudah berjalan sebelum fitur DP ada, jalankan `supabase/migration_dp.sql` sekali di SQL Editor. Nota lama tidak berubah (DP = 0). Instalasi baru cukup memakai `schema.sql`.
