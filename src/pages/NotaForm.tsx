@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   fetchCatalog,
@@ -7,16 +8,19 @@ import {
   nextNotaNo,
   saveNota,
 } from '../lib/api'
+import ComboInput from '../components/ComboInput'
+import type { ComboOption, PickSource } from '../components/ComboInput'
 import CurrencyInput from '../components/CurrencyInput'
+import { ADJ_MAX, payable } from '../lib/adjust'
 import { kg, lineTotal, rupiah, todayISO, toNum } from '../lib/format'
-import type { DraftItem, FishType, Size } from '../lib/types'
+import type { Adjustment, DraftItem, FishType, Size } from '../lib/types'
 
 const MAX_ROWS = 25
 
 interface Row {
   key: number
-  typeText: string // jenis diketik (huruf besar)
-  sizeText: string // size diketik
+  typeText: string // jenis (diketik atau dipilih, huruf besar)
+  sizeText: string // size (diketik atau dipilih)
   qty: string
   price: string // dipakai hanya jika manual
   manual: boolean // harga diketik manual (tidak ikut daftar harga)
@@ -26,10 +30,20 @@ interface Row {
   origSize: string
 }
 
+/** Satu baris biaya tambahan di form */
+interface AdjRow {
+  key: number
+  label: string
+  amount: string // angka saja
+  kind: 'minus' | 'plus' // minus = mengurangi pembayaran, plus = menambah
+}
+
 type Col = 'Jenis' | 'Size' | 'Qty' | 'Harga'
 const COLS: Col[] = ['Jenis', 'Size', 'Qty', 'Harga']
 
 let rowKey = 0
+let adjKey = 0
+
 /** Qty: hanya angka, satu pemisah desimal, maksimal 1 angka di belakang koma. */
 const cleanQty = (v: string): string => {
   let s = v.replace(/,/g, '.').replace(/[^0-9.]/g, '')
@@ -39,6 +53,13 @@ const cleanQty = (v: string): string => {
 }
 
 const norm = (s: string): string => s.trim().toLowerCase()
+
+/** Usulan cepat biaya tambahan */
+const PRESETS: { label: string; kind: 'minus' | 'plus' }[] = [
+  { label: 'DP', kind: 'minus' },
+  { label: 'Transport', kind: 'plus' },
+  { label: 'Uang makan', kind: 'plus' },
+]
 
 /* ---------- Draf nota baru: bertahan saat pindah halaman atau refresh, dihapus setelah simpan/cetak ---------- */
 const DRAFT_KEY = 'nota-agb:draft-nota-baru'
@@ -50,7 +71,8 @@ interface Draft {
   supplier: string
   boxCount: string
   bongkar: string
-  dp: string
+  dp?: string // draf versi lama (sebelum biaya tambahan)
+  adjustments?: AdjRow[]
   rows: Row[]
 }
 
@@ -93,6 +115,8 @@ const newRow = (): Row => ({
   origSize: '',
 })
 
+const newAdj = (label = '', kind: 'minus' | 'plus' = 'minus', amount = ''): AdjRow => ({ key: ++adjKey, label, amount, kind })
+
 export default function NotaForm() {
   const { id } = useParams()
   const isEdit = Boolean(id)
@@ -105,7 +129,10 @@ export default function NotaForm() {
   const [draft] = useState<Draft | null>(() => {
     if (isEdit) return null
     const d = loadDraft()
-    if (d) rowKey = Math.max(rowKey, ...d.rows.map((r) => r.key))
+    if (d) {
+      rowKey = Math.max(rowKey, ...d.rows.map((r) => r.key))
+      adjKey = Math.max(adjKey, ...(d.adjustments ?? []).map((a) => a.key))
+    }
     return d
   })
   const [notaDate, setNotaDate] = useState(draft?.notaDate ?? todayISO())
@@ -114,9 +141,18 @@ export default function NotaForm() {
   const [supplier, setSupplier] = useState(draft?.supplier ?? '')
   const [boxCount, setBoxCount] = useState(draft?.boxCount ?? '0')
   const [bongkar, setBongkar] = useState(draft?.bongkar ?? '0')
-  const [dp, setDp] = useState(draft?.dp ?? '0')
+  const [adjs, setAdjs] = useState<AdjRow[]>(() => {
+    if (draft?.adjustments) return draft.adjustments
+    if (draft && toNum(draft.dp ?? '0') > 0) return [newAdj('DP', 'minus', String(draft.dp))] // draf lama: DP -> biaya tambahan
+    return []
+  })
   const [rows, setRows] = useState<Row[]>(draft?.rows ?? [newRow()])
   const persist = useRef(!isEdit) // false setelah nota disimpan, supaya draf tidak tertulis ulang
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
+
+  /** Daftar pilihan yang sedang terbuka (hanya satu pada satu waktu) */
+  const [openCombo, setOpenCombo] = useState<{ key: number; col: 'Jenis' | 'Size' } | null>(null)
 
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -130,11 +166,11 @@ export default function NotaForm() {
       !supplier.trim() &&
       boxCount === '0' &&
       bongkar === '0' &&
-      dp === '0' &&
+      adjs.every((a) => !a.label.trim() && (a.amount === '' || a.amount === '0')) &&
       rows.every((r) => !r.typeText && !r.sizeText && !r.qty && !r.price)
     if (blank) clearDraft() // form kosong tidak perlu draf (juga mencegah tanggal lama terpulihkan)
-    else saveDraft({ notaDate, notaNo, noTouched, supplier, boxCount, bongkar, dp, rows })
-  }, [notaDate, notaNo, noTouched, supplier, boxCount, bongkar, dp, rows])
+    else saveDraft({ notaDate, notaNo, noTouched, supplier, boxCount, bongkar, adjustments: adjs, rows })
+  }, [notaDate, notaNo, noTouched, supplier, boxCount, bongkar, adjs, rows])
 
   /* Master data */
   useEffect(() => {
@@ -162,7 +198,7 @@ export default function NotaForm() {
         setSupplier(n.supplier_name)
         setBoxCount(String(n.box_count))
         setBongkar(String(n.bongkar))
-        setDp(String(n.dp))
+        setAdjs(n.adjustments.map((a) => newAdj(a.label, a.kind, String(a.amount))))
         setRows(
           n.nota_items.map((it) => ({
             key: ++rowKey,
@@ -212,57 +248,58 @@ export default function NotaForm() {
     return { type, size }
   }
 
+  const typeOptions = useMemo<ComboOption[]>(
+    () => types.filter((t) => t.is_active).map((t) => ({ value: t.code })),
+    [types],
+  )
+  const sizeOptionsOf = (type?: FishType): ComboOption[] =>
+    type
+      ? sizes
+          .filter((s) => s.fish_type_id === type.id && s.is_active)
+          .map((s) => ({ value: s.size_label, hint: priceMap[s.id] !== undefined ? `Rp ${rupiah(priceMap[s.id])}` : undefined }))
+      : []
+
   const updateRow = (key: number, patch: Partial<Row>) =>
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)))
 
-  const focusRow = (index: number, col: Col) =>
-    setTimeout(
-      () => document.querySelector<HTMLElement>(`[data-row="${index}"] input[aria-label^="${col}"]`)?.focus(),
-      0,
-    )
+  const setComboOpen = (key: number, col: 'Jenis' | 'Size', isOpen: boolean) =>
+    setOpenCombo((cur) => (isOpen ? { key, col } : cur && cur.key === key && cur.col === col ? null : cur))
 
-  const addRow = () => {
-    if (rows.length >= MAX_ROWS) {
-      setError(`Satu nota maksimal ${MAX_ROWS} baris (sesuai template cetak).`)
-      return
-    }
-    setRows((prev) => [...prev, newRow()])
-    focusRow(rows.length, 'Jenis')
+  /** Sel terakhir yang difokuskan di tabel (dipakai saat kembali ke tabel dari tombol Tambah baris). */
+  const lastCell = useRef<{ col: Col; row: number } | null>(null)
+
+  /**
+   * Pindahkan fokus ke sel lain. Dengan openIfEmpty (alur Enter), Jenis/Size yang masih kosong langsung membuka
+   * daftar pilihannya. Perpindahan dengan panah tidak membuka daftar, supaya panah tetap bisa dipakai bernavigasi.
+   */
+  const focusCell = (index: number, col: Col, openIfEmpty = false) =>
+    setTimeout(() => {
+      document.querySelector<HTMLInputElement>(`[data-row="${index}"] input[aria-label^="${col}"]`)?.focus()
+      const r = rowsRef.current[index]
+      if (openIfEmpty && r && (col === 'Jenis' || col === 'Size') && !(col === 'Jenis' ? r.typeText : r.sizeText).trim()) {
+        setOpenCombo({ key: r.key, col })
+      }
+    }, 0)
+
+  const focusAddButton = () => setTimeout(() => document.querySelector<HTMLButtonElement>('[data-addrow]')?.focus(), 0)
+
+  /** Dari tombol Tambah baris masuk ke tabel: baris pertama yang jenisnya masih kosong, atau baris terakhir. */
+  const enterTable = () => {
+    const cur = rowsRef.current
+    const firstEmpty = cur.findIndex((r) => !r.typeText.trim())
+    if (firstEmpty >= 0) focusCell(firstEmpty, 'Jenis')
+    else focusCell(cur.length - 1, lastCell.current?.col ?? 'Jenis')
   }
 
-  /** Panah atas/bawah pindah baris, kiri/kanan pindah kolom; Enter pindah ke kolom berikutnya (Jenis → Size → Qty) atau ke baris di bawahnya. */
-  const moveOnKey = (e: React.KeyboardEvent<HTMLInputElement>, index: number, col: Col) => {
-    if (e.key === 'ArrowUp') {
-      e.preventDefault()
-      if (index > 0) focusRow(index - 1, col)
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault()
-      if (index < rows.length - 1) focusRow(index + 1, col)
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      // Pindah kolom hanya jika kursor sudah di ujung teks (atau seluruh teks terpilih), supaya mengedit teks tetap bisa.
-      const el = e.currentTarget
-      const start = el.selectionStart
-      const end = el.selectionEnd
-      const len = el.value.length
-      const prefix = Number(el.dataset.prefix ?? 0) // awalan "Rp " pada input rupiah
-      const allSelected = start === 0 && end === len
-      const canMove =
-        start === null ||
-        allSelected ||
-        (e.key === 'ArrowLeft' ? start <= prefix && (end ?? 0) <= prefix : start === len && end === len)
-      if (!canMove || e.shiftKey) return
-      const next = COLS[COLS.indexOf(col) + (e.key === 'ArrowLeft' ? -1 : 1)]
-      if (next) {
-        e.preventDefault()
-        focusRow(index, next)
-      }
-    } else if (e.key === 'Enter') {
-      e.preventDefault()
-      if (col === 'Jenis') focusRow(index, 'Size')
-      else if (col === 'Size') focusRow(index, 'Qty')
-      else if (index < rows.length - 1) focusRow(index + 1, col)
-      else if (col === 'Harga') addRow()
+  /** moveFocus = true (alur Enter di baris terakhir): fokus pindah ke baris baru. Dari tombol: fokus tetap di tombol. */
+  const addRow = (moveFocus = true): boolean => {
+    if (rowsRef.current.length >= MAX_ROWS) {
+      setError(`Satu nota maksimal ${MAX_ROWS} baris (sesuai template cetak).`)
+      return false
     }
+    setRows((prev) => [...prev, newRow()])
+    if (moveFocus) focusCell(rowsRef.current.length, 'Jenis', true)
+    return true
   }
 
   const removeRow = (key: number) =>
@@ -275,6 +312,110 @@ export default function NotaForm() {
     return sid && priceMap[sid] !== undefined ? String(priceMap[sid]) : ''
   }
 
+  /** Sel dianggap terisi: jenis/size cocok dengan master (atau data lama), qty > 0, harga ada. Hanya sel terisi yang boleh ditinggalkan dengan Enter (panah selalu bisa). */
+  const cellOk = (r: Row, i: number, col: Col): boolean => {
+    const legacy = r.origType !== '' && r.typeText === r.origType && r.sizeText === r.origSize
+    if (col === 'Jenis') return Boolean(resolved[i].type) || legacy
+    if (col === 'Size') return Boolean(resolved[i].size) || legacy
+    if (col === 'Qty') return toNum(r.qty) > 0
+    return priceOf(r, i) !== ''
+  }
+
+  /**
+   * Papan ketik tabel nota:
+   *  - Panah atas/bawah/kiri/kanan selalu memindahkan sel, juga pada sel yang masih kosong
+   *    (kiri/kanan hanya jika kursor sudah di ujung teks, supaya mengedit teks tetap bisa).
+   *  - Panah bawah di baris terakhir menuju tombol Tambah baris.
+   *  - Enter = alur isi cepat: Jenis → Size → Qty → Harga → baris berikutnya. Sel harus terisi dulu;
+   *    Enter pada Jenis/Size yang kosong membuka daftar pilihan.
+   */
+  const navKey = (e: KeyboardEvent<HTMLInputElement>, i: number, col: Col) => {
+    const r = rows[i]
+    if (!r) return
+    const explain = () => {
+      if (col === 'Jenis' || col === 'Size') updateRow(r.key, { typeBlur: true, sizeBlur: true })
+    }
+    const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
+
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      if (!plain) return
+      e.preventDefault()
+      if (e.key === 'ArrowUp') {
+        if (i > 0) focusCell(i - 1, col)
+      } else if (i < rows.length - 1) focusCell(i + 1, col)
+      else focusAddButton()
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      if (!plain) return
+      const el = e.currentTarget
+      const start = el.selectionStart
+      const end = el.selectionEnd
+      const len = el.value.length
+      const prefix = Number(el.dataset.prefix ?? 0) // awalan "Rp " pada input rupiah
+      const allSelected = start === 0 && end === len
+      const canMove =
+        start === null ||
+        allSelected ||
+        (e.key === 'ArrowLeft' ? start <= prefix && (end ?? 0) <= prefix : start === len && end === len)
+      if (!canMove) return
+      const next = COLS[COLS.indexOf(col) + (e.key === 'ArrowLeft' ? -1 : 1)]
+      if (!next) return
+      e.preventDefault()
+      focusCell(i, next)
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      if (!cellOk(r, i, col)) {
+        const text = col === 'Jenis' ? r.typeText : col === 'Size' ? r.sizeText : ''
+        if ((col === 'Jenis' || col === 'Size') && !text.trim()) setOpenCombo({ key: r.key, col })
+        else explain()
+        return
+      }
+      if (col === 'Jenis') focusCell(i, 'Size', true)
+      else if (col === 'Size') focusCell(i, 'Qty')
+      else if (col === 'Qty') focusCell(i, 'Harga')
+      else if (i < rows.length - 1) focusCell(i + 1, 'Jenis', true)
+      else addRow()
+    }
+  }
+
+  const pickType = (r: Row, i: number, o: ComboOption, via: PickSource) => {
+    const type = types.find((t) => t.code === o.value)
+    const sameType = norm(o.value) === norm(r.typeText)
+    const sizeStillValid =
+      Boolean(type) && r.sizeText.trim() !== '' && sizes.some((s) => s.fish_type_id === type?.id && s.is_active && norm(s.size_label) === norm(r.sizeText))
+    const keepSize = sameType || sizeStillValid
+    updateRow(r.key, {
+      typeText: o.value,
+      typeBlur: true,
+      sizeText: keepSize ? r.sizeText : '',
+      sizeBlur: false,
+      manual: false,
+      price: '',
+    })
+    if (via === 'key') focusCell(i, 'Size', true)
+    else if (!keepSize || !r.sizeText.trim()) setOpenCombo({ key: r.key, col: 'Size' }) // lanjut: tampilkan pilihan size
+  }
+
+  const pickSize = (r: Row, i: number, o: ComboOption) => {
+    updateRow(r.key, { sizeText: o.value, sizeBlur: true, manual: false, price: '' })
+    focusCell(i, 'Qty')
+  }
+
+  /* Biaya tambahan */
+  const updateAdj = (key: number, patch: Partial<AdjRow>) =>
+    setAdjs((prev) => prev.map((a) => (a.key === key ? { ...a, ...patch } : a)))
+  const addAdj = (label = '', kind: 'minus' | 'plus' = 'plus') => {
+    if (adjs.length >= ADJ_MAX) {
+      setError(`Biaya tambahan maksimal ${ADJ_MAX} baris per nota (sesuai template cetak).`)
+      return
+    }
+    const a = newAdj(label, kind)
+    setAdjs((prev) => [...prev, a])
+    setTimeout(
+      () => document.querySelector<HTMLInputElement>(`[data-adj="${a.key}"] input[aria-label^="${label ? 'Nominal' : 'Nama'}"]`)?.focus(),
+      0,
+    )
+  }
+
   const computed = rows.map((r, i) => {
     const price = toNum(priceOf(r, i))
     return { qty: toNum(r.qty), price, total: lineTotal(toNum(r.qty), price) }
@@ -283,7 +424,10 @@ export default function NotaForm() {
   const total = computed.reduce((s, r) => s + r.total, 0)
   const avg = totalQty > 0 ? total / totalQty : 0
   const bongkarNum = Math.max(0, toNum(bongkar))
-  const dpNum = Math.max(0, toNum(dp))
+  const adjList: Adjustment[] = adjs
+    .map((a) => ({ label: a.label.trim(), amount: Math.max(0, Math.round(toNum(a.amount))), kind: a.kind }))
+    .filter((a) => a.amount > 0)
+  const payNum = payable(total, bongkarNum, adjList)
 
   const save = async (andPrint: boolean) => {
     setError('')
@@ -317,7 +461,17 @@ export default function NotaForm() {
       })
     }
     if (items.length === 0) return setError('Isi minimal satu baris ikan.')
-    if (bongkarNum + dpNum > total) return setError('Bongkar + DP lebih besar dari total, sehingga total bayar menjadi minus. Periksa kembali.')
+
+    const adjustments: Adjustment[] = []
+    for (let i = 0; i < adjs.length; i++) {
+      const a = adjs[i]
+      const amount = Math.max(0, Math.round(toNum(a.amount)))
+      const label = a.label.trim()
+      if (!label && amount === 0) continue // baris kosong dilewati
+      if (!label) return setError(`Biaya tambahan ${i + 1}: isi nama biaya (mis. DP, Transport).`)
+      if (amount <= 0) return setError(`Biaya tambahan "${label}": isi nominal, atau hapus barisnya.`)
+      adjustments.push({ label, amount, kind: a.kind })
+    }
 
     setSaving(true)
     try {
@@ -329,7 +483,7 @@ export default function NotaForm() {
           supplier_name: supplier.trim(),
           box_count: Math.max(0, Math.round(toNum(boxCount))),
           bongkar: Math.round(bongkarNum),
-          dp: Math.round(dpNum),
+          adjustments,
           notes: '',
         },
         items,
@@ -351,7 +505,7 @@ export default function NotaForm() {
     setSupplier('')
     setBoxCount('0')
     setBongkar('0')
-    setDp('0')
+    setAdjs([])
     setRows([newRow()])
     setError('')
     clearDraft()
@@ -395,7 +549,7 @@ export default function NotaForm() {
           </div>
           <div className="field">
             <label htmlFor="box">Jumlah box</label>
-            <input id="box" type="number" min="0" step="1" className="input-cell" value={boxCount} onChange={(e) => setBoxCount(e.target.value)} />
+            <input id="box" type="number" min="0" step="1" inputMode="numeric" className="input-cell" value={boxCount} onChange={(e) => setBoxCount(e.target.value)} />
           </div>
         </div>
       </div>
@@ -414,7 +568,12 @@ export default function NotaForm() {
                 <th />
               </tr>
             </thead>
-            <tbody>
+            <tbody
+              onFocusCapture={(e) => {
+                const m = /^(Jenis|Size|Qty|Harga) baris (\d+)/.exec((e.target as HTMLElement).getAttribute('aria-label') ?? '')
+                if (m) lastCell.current = { col: m[1] as Col, row: Number(m[2]) - 1 }
+              }}
+            >
               {rows.map((r, i) => {
                 const { type, size } = resolved[i]
                 const listPrice = size ? priceMap[size.id] : undefined
@@ -423,67 +582,75 @@ export default function NotaForm() {
                 const legacy = r.origType !== '' && r.typeText === r.origType && r.sizeText === r.origSize
                 const typeBad = r.typeBlur && r.typeText.trim() !== '' && !type && !legacy
                 const sizeBad = r.sizeBlur && r.sizeText.trim() !== '' && Boolean(type) && !size && !legacy
+                const sizeOpts = sizeOptionsOf(type)
                 return (
                   <tr key={r.key} data-row={i}>
-                    <td className="c">{i + 1}</td>
-                    <td>
-                      <input
-                        type="text"
-                        autoComplete="off"
+                    <td className="c row-no">{i + 1}</td>
+                    <td data-label="Jenis">
+                      <ComboInput
                         autoCapitalize="characters"
                         spellCheck={false}
                         className={`input-cell ${typeBad ? 'bad' : ''}`}
                         aria-label={`Jenis baris ${i + 1}`}
                         aria-invalid={typeBad}
-                        placeholder="YAAA"
+                        placeholder="Pilih / ketik"
                         value={r.typeText}
-                        onFocus={(e) => e.target.select()}
-                        onChange={(e) =>
-                          updateRow(r.key, { typeText: e.target.value.toUpperCase(), typeBlur: false, manual: false, price: '' })
+                        options={typeOptions}
+                        open={openCombo?.key === r.key && openCombo.col === 'Jenis'}
+                        onOpenChange={(o) => setComboOpen(r.key, 'Jenis', o)}
+                        onTextChange={(text) =>
+                          updateRow(r.key, { typeText: text.toUpperCase(), typeBlur: false, manual: false, price: '' })
                         }
+                        onPick={(o, via) => pickType(r, i, o, via)}
+                        onNavKey={(e) => navKey(e, i, 'Jenis')}
                         onBlur={() => updateRow(r.key, { typeBlur: true })}
-                        onKeyDown={(e) => moveOnKey(e, i, 'Jenis')}
+                        emptyText="Jenis tidak ditemukan"
+                        buttonLabel={`Buka daftar jenis baris ${i + 1}`}
                       />
                       {typeBad && <span className="cell-hint">Jenis tidak ditemukan</span>}
                     </td>
-                    <td>
-                      <input
-                        type="text"
-                        autoComplete="off"
+                    <td data-label="Size">
+                      <ComboInput
                         spellCheck={false}
                         className={`input-cell ${sizeBad ? 'bad' : ''}`}
                         aria-label={`Size baris ${i + 1}`}
                         aria-invalid={sizeBad}
-                        placeholder="2/3"
+                        placeholder="Pilih / ketik"
                         value={r.sizeText}
-                        onFocus={(e) => e.target.select()}
-                        onChange={(e) => updateRow(r.key, { sizeText: e.target.value, sizeBlur: false, manual: false, price: '' })}
+                        options={sizeOpts}
+                        open={openCombo?.key === r.key && openCombo.col === 'Size'}
+                        onOpenChange={(o) => setComboOpen(r.key, 'Size', o)}
+                        onTextChange={(text) => updateRow(r.key, { sizeText: text, sizeBlur: false, manual: false, price: '' })}
+                        onPick={(o) => pickSize(r, i, o)}
+                        onNavKey={(e) => navKey(e, i, 'Size')}
                         onBlur={() => updateRow(r.key, { sizeBlur: true })}
-                        onKeyDown={(e) => moveOnKey(e, i, 'Size')}
+                        emptyText={type ? 'Belum ada size untuk jenis ini' : 'Pilih jenis dulu'}
+                        buttonLabel={`Buka daftar size baris ${i + 1}`}
                       />
                       {sizeBad && <span className="cell-hint">Size tidak ada di jenis ini</span>}
                     </td>
-                    <td>
+                    <td data-label="Qty (kg)">
                       <input
                         type="text"
                         inputMode="decimal"
                         autoComplete="off"
                         className="input-cell r"
                         aria-label={`Qty baris ${i + 1}`}
+                        placeholder="0"
                         value={r.qty}
                         onFocus={(e) => e.target.select()}
                         onChange={(e) => updateRow(r.key, { qty: cleanQty(e.target.value) })}
-                        onKeyDown={(e) => moveOnKey(e, i, 'Qty')}
+                        onKeyDown={(e) => navKey(e, i, 'Qty')}
                       />
                     </td>
-                    <td>
+                    <td data-label="Harga (Rp/kg)">
                       <CurrencyInput
                         className="input-cell r"
                         aria-label={`Harga baris ${i + 1}`}
                         placeholder="Rp 0"
                         value={price}
                         onChange={(v) => updateRow(r.key, { price: v, manual: true })}
-                        onKeyDown={(e) => moveOnKey(e, i, 'Harga')}
+                        onKeyDown={(e) => navKey(e, i, 'Harga')}
                       />
                       {differs && (
                         <button className="link-btn" onClick={() => updateRow(r.key, { price: '', manual: false })}>
@@ -491,8 +658,8 @@ export default function NotaForm() {
                         </button>
                       )}
                     </td>
-                    <td className="r total-cell">{computed[i].total > 0 ? rupiah(computed[i].total) : ''}</td>
-                    <td className="c">
+                    <td className="r total-cell" data-label="Total (Rp)">{computed[i].total > 0 ? rupiah(computed[i].total) : ''}</td>
+                    <td className="c row-del">
                       <button className="btn ghost" aria-label={`Hapus baris ${i + 1}`} onClick={() => removeRow(r.key)}>
                         Hapus
                       </button>
@@ -504,11 +671,88 @@ export default function NotaForm() {
           </table>
         </div>
         <div className="table-foot">
-          <button className="btn" onClick={addRow} disabled={rows.length >= MAX_ROWS}>
+          <button
+            className="btn"
+            data-addrow
+            onClick={() => addRow(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                enterTable()
+              }
+            }}
+            disabled={rows.length >= MAX_ROWS}
+          >
             Tambah baris
           </button>
-          <span className="muted">Ketik jenis dan size, harga terisi otomatis. Pindah sel dengan panah keyboard atau Enter.</span>
+          <span className="muted">{rows.length} baris.</span>
         </div>
+      </div>
+
+      <div className="card adj-card">
+        <div className="adj-head">
+          <h2>Biaya tambahan <span className="muted">(opsional)</span></h2>
+          <div className="adj-presets">
+            {PRESETS.map((p) => (
+              <button key={p.label} className="chip" disabled={adjs.length >= ADJ_MAX} onClick={() => addAdj(p.label, p.kind)}>
+                + {p.label}
+              </button>
+            ))}
+            <button className="chip" disabled={adjs.length >= ADJ_MAX} onClick={() => addAdj('', 'plus')}>
+              + Lainnya
+            </button>
+          </div>
+        </div>
+        {adjs.length === 0 ? (
+          <p className="muted adj-empty">Belum ada. Tambahkan jika ada DP, transport, uang makan, dan sebagainya.</p>
+        ) : (
+          <>
+            {adjs.map((a, i) => (
+              <div className="adj-row" key={a.key} data-adj={a.key}>
+                <input
+                  className="input-cell adj-name"
+                  aria-label={`Nama biaya tambahan ${i + 1}`}
+                  placeholder="Nama biaya, mis. DP"
+                  maxLength={24}
+                  autoComplete="off"
+                  value={a.label}
+                  onChange={(e) => updateAdj(a.key, { label: e.target.value })}
+                />
+                <div className="seg" role="group" aria-label={`Jenis biaya tambahan ${i + 1}`}>
+                  <button
+                    type="button"
+                    className={a.kind === 'minus' ? 'on minus' : ''}
+                    aria-pressed={a.kind === 'minus'}
+                    onClick={() => updateAdj(a.key, { kind: 'minus' })}
+                  >
+                    − Kurangi
+                  </button>
+                  <button
+                    type="button"
+                    className={a.kind === 'plus' ? 'on plus' : ''}
+                    aria-pressed={a.kind === 'plus'}
+                    onClick={() => updateAdj(a.key, { kind: 'plus' })}
+                  >
+                    + Tambah
+                  </button>
+                </div>
+                <CurrencyInput
+                  className="input-cell r adj-amt"
+                  aria-label={`Nominal biaya tambahan ${i + 1}`}
+                  placeholder="Rp 0"
+                  value={a.amount}
+                  onChange={(v) => updateAdj(a.key, { amount: v })}
+                />
+                <button className="btn ghost" aria-label={`Hapus biaya tambahan ${i + 1}`} onClick={() => setAdjs((p) => p.filter((x) => x.key !== a.key))}>
+                  Hapus
+                </button>
+              </div>
+            ))}
+            <p className="muted adj-help">
+              <strong>Kurangi</strong>: pembayaran ke supplier berkurang (mis. DP). <strong>Tambah</strong>: total bertambah (mis. transport, uang makan).
+            </p>
+          </>
+        )}
       </div>
 
       <div className="card summary">
@@ -522,19 +766,23 @@ export default function NotaForm() {
               <CurrencyInput id="bongkar" className="input-cell r" placeholder="Rp 0" value={bongkar} onChange={setBongkar} />
             </dd>
           </div>
-          <div>
-            <dt><label htmlFor="dp">DP (Rp)</label></dt>
-            <dd>
-              <CurrencyInput id="dp" className="input-cell r" placeholder="Rp 0" value={dp} onChange={setDp} />
-            </dd>
-          </div>
-          <div className="pay"><dt>Total bayar</dt><dd>Rp {rupiah(total - bongkarNum - dpNum)}</dd></div>
+          {adjList.map((a, i) => (
+            <div key={i} className="adj-line">
+              <dt>{a.label || 'Biaya tambahan'}</dt>
+              <dd className={a.kind}>{a.kind === 'plus' ? '+' : '-'} Rp {rupiah(a.amount)}</dd>
+            </div>
+          ))}
+          <div className="pay"><dt>Total bayar</dt><dd>Rp {rupiah(payNum)}</dd></div>
         </dl>
       </div>
 
       {error && <p className="error" role="alert">{error}</p>}
 
       <div className="form-actions">
+        <div className="sticky-total">
+          <span>Total bayar</span>
+          <strong>Rp {rupiah(payNum)}</strong>
+        </div>
         <button className="btn ghost" onClick={() => navigate(-1)} disabled={saving}>Batal</button>
         <button className="btn" onClick={() => save(false)} disabled={saving}>Simpan nota</button>
         <button className="btn primary" onClick={() => save(true)} disabled={saving}>Simpan &amp; cetak</button>

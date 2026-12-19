@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { listNotasByDate } from '../lib/api'
+import { adjustmentNet, payable, signedRupiah } from '../lib/adjust'
 import { isoToDMY, isoToLong, kg, rupiah, shiftISO } from '../lib/format'
 import type { NotaWithItems } from '../lib/types'
 import logo from '../assets/logo.png'
@@ -55,7 +56,7 @@ export default function RekapHarian() {
     const rows = list.map((n) => {
       const qty = n.nota_items.reduce((s, i) => s + i.qty_kg, 0)
       const gross = n.nota_items.reduce((s, i) => s + i.total, 0)
-      return { n, qty, gross, pay: gross - n.bongkar - n.dp }
+      return { n, qty, gross, adj: adjustmentNet(n.adjustments), pay: payable(gross, n.bongkar, n.adjustments) }
     })
     const map = new Map<string, Group>()
     for (const n of list) {
@@ -78,7 +79,7 @@ export default function RekapHarian() {
       qty: rows.reduce((s, r) => s + r.qty, 0),
       gross: rows.reduce((s, r) => s + r.gross, 0),
       bongkar: list.reduce((s, n) => s + n.bongkar, 0),
-      dp: list.reduce((s, n) => s + n.dp, 0),
+      adj: rows.reduce((s, r) => s + r.adj, 0),
       pay: rows.reduce((s, r) => s + r.pay, 0),
     }
   }, [notas])
@@ -147,7 +148,7 @@ export default function RekapHarian() {
                     <th className="r">Kg</th>
                     <th className="r">Jumlah (Rp)</th>
                     <th className="r">Bongkar (Rp)</th>
-                    <th className="r">DP (Rp)</th>
+                    <th className="r">Biaya tambahan (Rp)</th>
                     <th className="r">Total bayar (Rp)</th>
                   </tr>
                 </thead>
@@ -161,7 +162,7 @@ export default function RekapHarian() {
                       <td className="r">{kg(r.qty)}</td>
                       <td className="r">{rupiah(r.gross)}</td>
                       <td className="r">{rupiah(r.n.bongkar)}</td>
-                      <td className="r">{rupiah(r.n.dp)}</td>
+                      <td className="r">{signedRupiah(r.adj)}</td>
                       <td className="r">{rupiah(r.pay)}</td>
                     </tr>
                   ))}
@@ -173,7 +174,7 @@ export default function RekapHarian() {
                     <td className="r">{kg(data.qty)}</td>
                     <td className="r">{rupiah(data.gross)}</td>
                     <td className="r">{rupiah(data.bongkar)}</td>
-                    <td className="r">{rupiah(data.dp)}</td>
+                    <td className="r">{signedRupiah(data.adj)}</td>
                     <td className="r">{rupiah(data.pay)}</td>
                   </tr>
                 </tfoot>

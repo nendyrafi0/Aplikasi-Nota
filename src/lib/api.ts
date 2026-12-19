@@ -1,5 +1,6 @@
 import { supabase } from './supabase'
 import { isoToCompact } from './format'
+import { normalizeAdjustments } from './adjust'
 import type {
   DraftItem,
   FishType,
@@ -179,7 +180,11 @@ export async function listNotas(opts: {
   if (s) q = q.or(`nota_no.ilike.%${s}%,supplier_name.ilike.%${s}%`)
   const { data, error } = await q
   fail(error)
-  return (data ?? []) as NotaListRow[]
+  return ((data ?? []) as NotaListRow[]).map((n) => ({
+    ...n,
+    bongkar: Number(n.bongkar),
+    adjustments: normalizeAdjustments((n as { adjustments?: unknown }).adjustments, (n as { dp?: unknown }).dp),
+  }))
 }
 
 export async function listNotasByDate(date: string): Promise<NotaWithItems[]> {
@@ -192,7 +197,7 @@ export async function listNotasByDate(date: string): Promise<NotaWithItems[]> {
   return ((data ?? []) as NotaWithItems[]).map((n) => ({
     ...n,
     bongkar: Number(n.bongkar),
-    dp: Number(n.dp ?? 0),
+    adjustments: normalizeAdjustments((n as { adjustments?: unknown }).adjustments, (n as { dp?: unknown }).dp),
     nota_items: [...n.nota_items]
       .map((i) => ({ ...i, qty_kg: Number(i.qty_kg), price: Number(i.price), total: Number(i.total) }))
       .sort((a, b) => a.line_no - b.line_no),
@@ -207,7 +212,7 @@ export async function getNota(id: string): Promise<NotaWithItems> {
     .map((i) => ({ ...i, qty_kg: Number(i.qty_kg), price: Number(i.price), total: Number(i.total) }))
     .sort((a, b) => a.line_no - b.line_no)
   nota.bongkar = Number(nota.bongkar)
-  nota.dp = Number(nota.dp ?? 0)
+  nota.adjustments = normalizeAdjustments((nota as { adjustments?: unknown }).adjustments, (nota as { dp?: unknown }).dp)
   return nota
 }
 

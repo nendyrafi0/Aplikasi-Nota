@@ -1,5 +1,8 @@
+import { Fragment } from 'react'
 import logo from '../assets/logo.png'
+import { payable } from '../lib/adjust'
 import { isoToDMY, kg, rupiah } from '../lib/format'
+import type { Adjustment } from '../lib/types'
 
 const MIN_ROWS = 25
 
@@ -17,7 +20,7 @@ interface Props {
   supplier: string
   boxCount: number
   bongkar: number
-  dp?: number
+  adjustments?: Adjustment[]
   items: SheetItem[]
 }
 
@@ -29,7 +32,7 @@ const fitFont = (text: string, maxChars: number, basePt: number): { fontSize: st
   text.length > maxChars ? { fontSize: `${Math.max(5.5, (basePt * maxChars) / text.length).toFixed(2)}pt` } : undefined
 
 /** Tampilan nota mengikuti Template_Nota_Ikan_1.xlsx, dicetak di kertas A5 portrait. */
-export default function NotaSheet({ notaNo, notaDate, supplier, boxCount, bongkar, dp = 0, items }: Props) {
+export default function NotaSheet({ notaNo, notaDate, supplier, boxCount, bongkar, adjustments = [], items }: Props) {
   const totalQty = items.reduce((s, i) => s + i.qty_kg, 0)
   const total = items.reduce((s, i) => s + i.total, 0)
   const avg = totalQty > 0 ? total / totalQty : 0
@@ -122,10 +125,14 @@ export default function NotaSheet({ notaNo, notaDate, supplier, boxCount, bongka
         <div className="box">{rupiahDash(total)}</div>
         <div className="lbl">Bongkar</div>
         <div className="box in">{rupiahDash(bongkar)}</div>
-        <div className="lbl">DP</div>
-        <div className="box in">{rupiahDash(dp)}</div>
+        {adjustments.map((a, i) => (
+          <Fragment key={i}>
+            <div className="lbl adj" style={fitFont(a.label, 11, 8.25)}>{a.label}</div>
+            <div className="box in">{a.kind === 'plus' ? '+' : '-'} {rupiah(a.amount)}</div>
+          </Fragment>
+        ))}
         <div className="lbl">Total Bayar</div>
-        <div className="box">{rupiahDash(total - bongkar - dp)}</div>
+        <div className="box">{rupiahDash(payable(total, bongkar, adjustments))}</div>
       </div>
 
       <div className="sheet-sign">

@@ -72,7 +72,7 @@ export default function NotaPrint() {
         supplier={nota.supplier_name}
         boxCount={nota.box_count}
         bongkar={nota.bongkar}
-        dp={nota.dp}
+        adjustments={nota.adjustments}
         items={nota.nota_items}
       />
     </div>

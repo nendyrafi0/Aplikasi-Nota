@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { deleteNota, listNotas } from '../lib/api'
+import { payable } from '../lib/adjust'
 import { isoToDMY, kg, rupiah, todayISO } from '../lib/format'
 import type { NotaListRow } from '../lib/types'
 
@@ -105,7 +106,7 @@ export default function NotaList() {
                     <td data-label="Supplier">{n.supplier_name}</td>
                     <td className="r" data-label="Box">{n.box_count}</td>
                     <td className="r" data-label="Total kg">{kg(qty)}</td>
-                    <td className="r" data-label="Total bayar (Rp)">{rupiah(total - Number(n.bongkar) - Number(n.dp ?? 0))}</td>
+                    <td className="r" data-label="Total bayar (Rp)">{rupiah(payable(total, Number(n.bongkar), n.adjustments))}</td>
                     <td className="actions">
                       <button className="btn" onClick={() => navigate(`/nota/${n.id}/cetak`)}>Cetak</button>
                       <button className="btn" onClick={() => navigate(`/nota/${n.id}/edit`)}>Ubah</button>

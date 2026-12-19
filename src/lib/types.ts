@@ -44,6 +44,13 @@ export interface NotaItem {
   total: number
 }
 
+/** Biaya tambahan pada nota. minus = mengurangi pembayaran ke supplier (mis. DP), plus = menambah total (mis. transport). */
+export interface Adjustment {
+  label: string
+  amount: number
+  kind: 'minus' | 'plus'
+}
+
 export interface Nota {
   id: string
   nota_no: string
@@ -51,7 +58,7 @@ export interface Nota {
   supplier_name: string
   box_count: number
   bongkar: number
-  dp: number
+  adjustments: Adjustment[]
   notes: string | null
   created_at: string
 }
@@ -70,7 +77,7 @@ export interface NotaDraft {
   supplier_name: string
   box_count: number
   bongkar: number
-  dp: number
+  adjustments: Adjustment[]
   notes: string
 }
 

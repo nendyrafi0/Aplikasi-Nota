@@ -49,7 +49,9 @@ create table if not exists notas (
   supplier_name text not null default '',
   box_count     int  not null default 0 check (box_count >= 0),
   bongkar       numeric(14,0) not null default 0 check (bongkar >= 0),
-  dp            numeric(14,0) not null default 0 check (dp >= 0),
+  -- Biaya tambahan (maks. 3 baris): [{"label":"DP","amount":1000000,"kind":"minus"},{"label":"Transport","amount":100000,"kind":"plus"}]
+  -- minus = mengurangi pembayaran ke supplier, plus = menambah total
+  adjustments   jsonb not null default '[]'::jsonb check (jsonb_typeof(adjustments) = 'array'),
   notes         text,
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now()
@@ -103,16 +105,22 @@ language plpgsql as $$
 declare
   v_id uuid;
   v_supplier text := coalesce(trim(p_nota->>'supplier_name'), '');
+  v_adj jsonb := case
+    when jsonb_typeof(p_nota->'adjustments') = 'array' then p_nota->'adjustments'
+    when coalesce((p_nota->>'dp')::numeric, 0) > 0  -- kompatibel dengan aplikasi versi lama
+      then jsonb_build_array(jsonb_build_object('label', 'DP', 'amount', (p_nota->>'dp')::numeric, 'kind', 'minus'))
+    else '[]'::jsonb
+  end;
 begin
   if p_id is null then
-    insert into notas (nota_no, nota_date, supplier_name, box_count, bongkar, dp, notes)
+    insert into notas (nota_no, nota_date, supplier_name, box_count, bongkar, adjustments, notes)
     values (
       p_nota->>'nota_no',
       (p_nota->>'nota_date')::date,
       v_supplier,
       coalesce((p_nota->>'box_count')::int, 0),
       coalesce((p_nota->>'bongkar')::numeric, 0),
-      coalesce((p_nota->>'dp')::numeric, 0),
+      v_adj,
       nullif(p_nota->>'notes', '')
     )
     returning id into v_id;
@@ -123,7 +131,7 @@ begin
       supplier_name = v_supplier,
       box_count     = coalesce((p_nota->>'box_count')::int, 0),
       bongkar       = coalesce((p_nota->>'bongkar')::numeric, 0),
-      dp            = coalesce((p_nota->>'dp')::numeric, 0),
+      adjustments   = v_adj,
       notes         = nullif(p_nota->>'notes', ''),
       updated_at    = now()
     where id = p_id
