@@ -1,12 +1,12 @@
-import { Fragment } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import logo from '../assets/logo.png'
 import { payable } from '../lib/adjust'
 import { isoToDMY, kg, rupiah } from '../lib/format'
 import type { Adjustment } from '../lib/types'
 
-const MIN_ROWS = 25
-
 interface SheetItem {
+  line_no?: number
   fish_type_code: string
   size_label: string
   qty_kg: number
@@ -21,25 +21,73 @@ interface Props {
   boxCount: number
   bongkar: number
   adjustments?: Adjustment[]
+  notes?: string | null
   items: SheetItem[]
 }
 
 /** Format angka seperti template Excel: nol ditampilkan sebagai "-" */
 const rupiahDash = (n: number): string => (n === 0 ? '-' : rupiah(n))
 
-/** Nama supplier panjang dikecilkan supaya muat di kolomnya */
-const fitFont = (text: string, maxChars: number, basePt: number): { fontSize: string } | undefined =>
-  text.length > maxChars ? { fontSize: `${Math.max(5.5, (basePt * maxChars) / text.length).toFixed(2)}pt` } : undefined
+/** Jumlah baris minimum di cetak nota. Kurang dari ini diisi baris kosong (untuk tulisan tangan). */
+const MIN_ROWS = 10
 
-/** Tampilan nota mengikuti Template_Nota_Ikan_1.xlsx, dicetak di kertas A5 portrait. */
-export default function NotaSheet({ notaNo, notaDate, supplier, boxCount, bongkar, adjustments = [], items }: Props) {
+/** Nama panjang dikecilkan supaya muat di kolomnya (ikut skala nota). */
+const fitFont = (text: string, maxChars: number, basePt: number): { fontSize: string } | undefined =>
+  text.length > maxChars
+    ? { fontSize: `calc(${Math.max(6, (basePt * maxChars) / text.length).toFixed(2)}pt * var(--s))` }
+    : undefined
+
+/** Tinggi isi yang boleh dipakai di kertas A5 (210 mm - margin 16 mm = 194 mm), dikurangi cadangan 4 mm supaya aman di berbagai browser. */
+const MAX_CONTENT_MM = 190
+const MIN_SCALE = 0.75
+const PX_PER_MM = 96 / 25.4
+
+/** Tampilan nota mengikuti Template_Nota_Ikan_1.xlsx, dicetak di kertas A5 portrait. Minimal 10 baris (sisanya baris kosong tanpa nomor); baris yang dikosongkan di form tercetak sebagai spasi tanpa nomor. */
+export default function NotaSheet({ notaNo, notaDate, supplier, boxCount, bongkar, adjustments = [], notes, items }: Props) {
   const totalQty = items.reduce((s, i) => s + i.qty_kg, 0)
   const total = items.reduce((s, i) => s + i.total, 0)
   const avg = totalQty > 0 ? total / totalQty : 0
-  const blanks = Math.max(0, MIN_ROWS - items.length)
+  const keterangan = (notes ?? '').trim()
+
+  /* Susun baris tabel. Celah pada line_no (baris yang dikosongkan di form) menjadi baris spasi.
+     Nomor hanya untuk baris berisi. Bila kurang dari MIN_ROWS, sisanya diisi baris kosong. Baris kosong tidak bernomor. */
+  type Line = { kind: 'item'; no: number; item: SheetItem } | { kind: 'blank' }
+  const lines: Line[] = []
+  let prevLine = 0
+  items.forEach((it, i) => {
+    const ln = it.line_no && it.line_no > prevLine ? it.line_no : prevLine + 1
+    for (let g = prevLine + 1; g < ln; g++) lines.push({ kind: 'blank' })
+    lines.push({ kind: 'item', no: i + 1, item: it })
+    prevLine = ln
+  })
+  while (lines.length < MIN_ROWS) lines.push({ kind: 'blank' })
+
+  /* Font dan jarak memakai skala 1 (ukuran normal). Hanya bila isi nota terlalu penuh untuk satu lembar A5
+     (mis. 25 baris + 3 biaya + keterangan panjang), seluruh nota dikecilkan secukupnya sampai muat. */
+  const ref = useRef<HTMLDivElement>(null)
+  const [scale, setScale] = useState(1)
+  const tries = useRef(0)
+  const fingerprint = `${lines.length}|${adjustments.length}|${keterangan}|${supplier}`
+  const lastFp = useRef(fingerprint)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    if (lastFp.current !== fingerprint) {
+      lastFp.current = fingerprint
+      tries.current = 0
+    }
+    const cs = getComputedStyle(el)
+    const pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom)
+    const mm = (el.scrollHeight - pad) / PX_PER_MM
+    if (mm <= MAX_CONTENT_MM && scale >= 1) return
+    if (tries.current >= 6) return
+    tries.current += 1
+    const next = Math.min(1, Math.max(MIN_SCALE, (scale * (MAX_CONTENT_MM - 0.3)) / mm))
+    if (Math.abs(next - scale) > 0.002) setScale(next)
+  }, [scale, fingerprint])
 
   return (
-    <div className="sheet">
+    <div className="sheet" ref={ref} style={{ '--s': scale } as CSSProperties}>
       <div className="sheet-head">
         <img className="sheet-logo" src={logo} alt="PT. AGB Pel. Ratu" />
         <h1 className="sheet-title">NOTA PEMBELIAN IKAN</h1>
@@ -56,7 +104,7 @@ export default function NotaSheet({ notaNo, notaDate, supplier, boxCount, bongka
         <div className="val">{boxCount}</div>
         <div />
         <div className="lbl">Supplier :</div>
-        <div className="val" style={fitFont(supplier, 16, 8.25)}>
+        <div className="val" style={fitFont(supplier, 14, 9.5)}>
           {supplier}
         </div>
       </div>
@@ -81,26 +129,27 @@ export default function NotaSheet({ notaNo, notaDate, supplier, boxCount, bongka
           </tr>
         </thead>
         <tbody>
-          {items.map((it, i) => (
-            <tr key={i}>
-              <td className="c">{i + 1}</td>
-              <td className="in">{it.fish_type_code}</td>
-              <td className="in c">{it.size_label}</td>
-              <td className="in r">{kg(it.qty_kg)}</td>
-              <td className="r">{rupiah(it.price)}</td>
-              <td className="r">{rupiah(it.total)}</td>
-            </tr>
-          ))}
-          {Array.from({ length: blanks }).map((_, i) => (
-            <tr key={`b${i}`}>
-              <td className="c">{items.length + i + 1}</td>
-              <td className="in" />
-              <td className="in" />
-              <td className="in" />
-              <td />
-              <td />
-            </tr>
-          ))}
+          {lines.map((ln, i) =>
+            ln.kind === 'item' ? (
+              <tr key={i}>
+                <td className="c">{ln.no}</td>
+                <td className="in">{ln.item.fish_type_code}</td>
+                <td className="in c">{ln.item.size_label}</td>
+                <td className="in r">{kg(ln.item.qty_kg)}</td>
+                <td className="r">{rupiah(ln.item.price)}</td>
+                <td className="r">{rupiah(ln.item.total)}</td>
+              </tr>
+            ) : (
+              <tr key={i}>
+                <td className="c" />
+                <td className="in" />
+                <td className="in" />
+                <td className="in" />
+                <td />
+                <td />
+              </tr>
+            ),
+          )}
           <tr className="tot">
             <td colSpan={3} className="c">
               TOTAL
@@ -127,7 +176,7 @@ export default function NotaSheet({ notaNo, notaDate, supplier, boxCount, bongka
         <div className="box in">{rupiahDash(bongkar)}</div>
         {adjustments.map((a, i) => (
           <Fragment key={i}>
-            <div className="lbl adj" style={fitFont(a.label, 11, 8.25)}>{a.label}</div>
+            <div className="lbl adj" style={fitFont(a.label, 10, 9.5)}>{a.label}</div>
             <div className="box in">{a.kind === 'plus' ? '+' : '-'} {rupiah(a.amount)}</div>
           </Fragment>
         ))}
@@ -135,10 +184,16 @@ export default function NotaSheet({ notaNo, notaDate, supplier, boxCount, bongka
         <div className="box">{rupiahDash(payable(total, bongkar, adjustments))}</div>
       </div>
 
+      {keterangan && (
+        <div className="sheet-notes">
+          <div className="lbl">Keterangan :</div>
+          <div className="txt">{keterangan}</div>
+        </div>
+      )}
+
       <div className="sheet-sign">
         <div className="s-b">Tanda Terima</div>
-        <div className="s-c">Bag. Keuangan</div>
-        <div className="s-e">Mengetahui/Menyetujui</div>
+        <div className="s-e">Mengetahui</div>
       </div>
       <div className="sheet-sign-space" />
     </div>

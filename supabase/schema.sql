@@ -52,7 +52,8 @@ create table if not exists notas (
   -- Biaya tambahan (maks. 3 baris): [{"label":"DP","amount":1000000,"kind":"minus"},{"label":"Transport","amount":100000,"kind":"plus"}]
   -- minus = mengurangi pembayaran ke supplier, plus = menambah total
   adjustments   jsonb not null default '[]'::jsonb check (jsonb_typeof(adjustments) = 'array'),
-  notes         text,
+  -- Keterangan untuk supplier (dicetak di nota), maks. 250 karakter
+  notes         text check (notes is null or char_length(notes) <= 250),
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now()
 );
@@ -62,7 +63,7 @@ create index if not exists notas_date_idx on notas (nota_date desc, created_at d
 create table if not exists nota_items (
   id             uuid primary key default gen_random_uuid(),
   nota_id        uuid not null references notas(id) on delete cascade,
-  line_no        int  not null,
+  line_no        int  not null, -- posisi baris di nota; celah nomor (mis. 1,2,4) = baris kosong (spasi) di cetak
   size_id        uuid references sizes(id) on delete set null,
   fish_type_code text not null,
   size_label     text not null,
@@ -143,7 +144,7 @@ begin
   end if;
 
   insert into nota_items (nota_id, line_no, size_id, fish_type_code, size_label, qty_kg, price)
-  select v_id, t.ord::int, nullif(t.item->>'size_id', '')::uuid,
+  select v_id, coalesce(nullif(t.item->>'line_no', '')::int, t.ord::int), nullif(t.item->>'size_id', '')::uuid,
          t.item->>'fish_type_code', t.item->>'size_label',
          (t.item->>'qty_kg')::numeric, (t.item->>'price')::numeric
   from jsonb_array_elements(p_items) with ordinality as t(item, ord);

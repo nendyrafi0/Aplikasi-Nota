@@ -73,6 +73,7 @@ export default function NotaPrint() {
         boxCount={nota.box_count}
         bongkar={nota.bongkar}
         adjustments={nota.adjustments}
+        notes={nota.notes}
         items={nota.nota_items}
       />
     </div>

@@ -16,6 +16,7 @@ import { kg, lineTotal, rupiah, todayISO, toNum } from '../lib/format'
 import type { Adjustment, DraftItem, FishType, Size } from '../lib/types'
 
 const MAX_ROWS = 25
+const NOTES_MAX = 250 // sesuai batas di database dan muat di cetak A5
 
 interface Row {
   key: number
@@ -40,6 +41,10 @@ interface AdjRow {
 
 type Col = 'Jenis' | 'Size' | 'Qty' | 'Harga'
 const COLS: Col[] = ['Jenis', 'Size', 'Qty', 'Harga']
+
+/** Kolom pada baris biaya tambahan (urutan = urutan Tab / panah kiri-kanan). */
+type AdjCol = 'Nama' | 'Jenis' | 'Nominal'
+const ADJ_COLS: AdjCol[] = ['Nama', 'Jenis', 'Nominal']
 
 let rowKey = 0
 let adjKey = 0
@@ -73,6 +78,7 @@ interface Draft {
   bongkar: string
   dp?: string // draf versi lama (sebelum biaya tambahan)
   adjustments?: AdjRow[]
+  notes?: string
   rows: Row[]
 }
 
@@ -146,6 +152,8 @@ export default function NotaForm() {
     if (draft && toNum(draft.dp ?? '0') > 0) return [newAdj('DP', 'minus', String(draft.dp))] // draf lama: DP -> biaya tambahan
     return []
   })
+  const [notes, setNotes] = useState(draft?.notes ?? '')
+  const [adjHint, setAdjHint] = useState<{ key: number; col: AdjCol } | null>(null)
   const [rows, setRows] = useState<Row[]>(draft?.rows ?? [newRow()])
   const persist = useRef(!isEdit) // false setelah nota disimpan, supaya draf tidak tertulis ulang
   const rowsRef = useRef(rows)
@@ -167,10 +175,11 @@ export default function NotaForm() {
       boxCount === '0' &&
       bongkar === '0' &&
       adjs.every((a) => !a.label.trim() && (a.amount === '' || a.amount === '0')) &&
+      !notes.trim() &&
       rows.every((r) => !r.typeText && !r.sizeText && !r.qty && !r.price)
     if (blank) clearDraft() // form kosong tidak perlu draf (juga mencegah tanggal lama terpulihkan)
-    else saveDraft({ notaDate, notaNo, noTouched, supplier, boxCount, bongkar, adjustments: adjs, rows })
-  }, [notaDate, notaNo, noTouched, supplier, boxCount, bongkar, adjs, rows])
+    else saveDraft({ notaDate, notaNo, noTouched, supplier, boxCount, bongkar, adjustments: adjs, notes, rows })
+  }, [notaDate, notaNo, noTouched, supplier, boxCount, bongkar, adjs, notes, rows])
 
   /* Master data */
   useEffect(() => {
@@ -199,8 +208,14 @@ export default function NotaForm() {
         setBoxCount(String(n.box_count))
         setBongkar(String(n.bongkar))
         setAdjs(n.adjustments.map((a) => newAdj(a.label, a.kind, String(a.amount))))
-        setRows(
-          n.nota_items.map((it) => ({
+        setNotes(n.notes ?? '')
+        // Celah pada line_no = baris kosong (spasi) yang dibuat pengguna; kembalikan sebagai baris kosong.
+        const loaded: Row[] = []
+        let prevNo = 0
+        for (const it of n.nota_items) {
+          for (let g = prevNo + 1; g < it.line_no; g++) loaded.push(newRow())
+          prevNo = it.line_no
+          loaded.push({
             key: ++rowKey,
             typeText: it.fish_type_code,
             sizeText: it.size_label,
@@ -211,8 +226,9 @@ export default function NotaForm() {
             sizeBlur: false,
             origType: it.fish_type_code,
             origSize: it.size_label,
-          })),
-        )
+          })
+        }
+        setRows(loaded.length > 0 ? loaded : [newRow()])
         setLoading(false)
       })
       .catch((e: Error) => {
@@ -302,9 +318,23 @@ export default function NotaForm() {
     return true
   }
 
+  /** Sisipkan satu baris kosong tepat di bawah baris ini (spasi pemisah, mis. antara jenis Y dan W). */
+  const insertBlankAfter = (key: number) => {
+    if (rowsRef.current.length >= MAX_ROWS) {
+      setError(`Satu nota maksimal ${MAX_ROWS} baris (sesuai template cetak).`)
+      return
+    }
+    setRows((prev) => {
+      const at = prev.findIndex((r) => r.key === key)
+      if (at < 0) return prev
+      return [...prev.slice(0, at + 1), newRow(), ...prev.slice(at + 1)]
+    })
+  }
+
   const removeRow = (key: number) =>
     setRows((prev) => (prev.length === 1 ? [newRow()] : prev.filter((r) => r.key !== key)))
 
+  let filledNo = 0 // nomor tampilan: hanya baris berisi yang dinomori (sama dengan cetak nota)
   const resolved = rows.map(resolve)
   const priceOf = (r: Row, i: number): string => {
     if (r.manual) return r.price
@@ -401,8 +431,26 @@ export default function NotaForm() {
   }
 
   /* Biaya tambahan */
-  const updateAdj = (key: number, patch: Partial<AdjRow>) =>
+  const updateAdj = (key: number, patch: Partial<AdjRow>) => {
+    setAdjHint(null)
     setAdjs((prev) => prev.map((a) => (a.key === key ? { ...a, ...patch } : a)))
+  }
+  const adjsRef = useRef(adjs)
+  adjsRef.current = adjs
+
+  const focusAdj = (index: number, col: AdjCol) =>
+    setTimeout(() => document.querySelector<HTMLElement>(`[data-adj-idx="${index}"] [data-adjcol="${col}"]`)?.focus(), 0)
+  const focusAdjByKey = (key: number, col: AdjCol) =>
+    setTimeout(() => document.querySelector<HTMLElement>(`[data-adj="${key}"] [data-adjcol="${col}"]`)?.focus(), 0)
+  const focusChip = (which: 'first' | 'last' = 'first') =>
+    setTimeout(() => {
+      const chips = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-adjchip]:not(:disabled)'))
+      ;(which === 'first' ? chips[0] : chips[chips.length - 1])?.focus()
+    }, 0)
+  const focusNotes = () => setTimeout(() => document.querySelector<HTMLTextAreaElement>('#notes')?.focus(), 0)
+  /** Dari tombol Tambah baris (tabel) ke bagian biaya tambahan: baris pertama jika ada, jika tidak tombol tambah. */
+  const focusAdjEntry = () => (adjsRef.current.length > 0 ? focusAdj(0, 'Nama') : focusChip())
+
   const addAdj = (label = '', kind: 'minus' | 'plus' = 'plus') => {
     if (adjs.length >= ADJ_MAX) {
       setError(`Biaya tambahan maksimal ${ADJ_MAX} baris per nota (sesuai template cetak).`)
@@ -410,10 +458,96 @@ export default function NotaForm() {
     }
     const a = newAdj(label, kind)
     setAdjs((prev) => [...prev, a])
-    setTimeout(
-      () => document.querySelector<HTMLInputElement>(`[data-adj="${a.key}"] input[aria-label^="${label ? 'Nominal' : 'Nama'}"]`)?.focus(),
-      0,
-    )
+    focusAdjByKey(a.key, label ? 'Nominal' : 'Nama')
+  }
+
+  const removeAdj = (key: number, index: number) => {
+    setAdjHint(null)
+    setAdjs((prev) => prev.filter((x) => x.key !== key))
+    // fokus tetap di daftar: baris di bawahnya (atau di atasnya jika terakhir), jika habis ke tombol tambah
+    const remaining = adjs.length - 1
+    if (remaining <= 0) focusChip()
+    else focusAdj(Math.min(index, remaining - 1), 'Nama')
+  }
+
+  /** Sel biaya tambahan terisi? Nama wajib ada, nominal harus lebih dari 0, jenis selalu sah. */
+  const adjCellOk = (a: AdjRow, col: AdjCol): boolean =>
+    col === 'Nama' ? a.label.trim() !== '' : col === 'Nominal' ? toNum(a.amount) > 0 : true
+
+  /**
+   * Papan ketik biaya tambahan (sama polanya dengan tabel ikan):
+   *  - Panah atas/bawah pindah baris; panah bawah di baris terakhir ke tombol tambah, panah atas di baris pertama ke tabel ikan.
+   *  - Panah kiri/kanan pindah kolom (pada teks hanya jika kursor sudah di ujung).
+   *  - Enter = Nama → Jenis → Nominal → baris berikutnya; di baris terakhir lanjut ke Keterangan. Sel harus terisi dulu.
+   *  - Kolom Jenis: spasi/klik mengganti, atau tekan − / +.
+   */
+  const adjNav = (e: KeyboardEvent<HTMLElement>, i: number, col: AdjCol) => {
+    const a = adjsRef.current[i]
+    if (!a) return
+    const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
+
+    if (col === 'Jenis' && (e.key === '-' || e.key === '+' || e.key === '=')) {
+      e.preventDefault()
+      updateAdj(a.key, { kind: e.key === '-' ? 'minus' : 'plus' })
+      return
+    }
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      if (!plain) return
+      e.preventDefault()
+      if (e.key === 'ArrowUp') {
+        if (i > 0) focusAdj(i - 1, col)
+        else setTimeout(() => document.querySelector<HTMLButtonElement>('[data-addrow]')?.focus(), 0)
+      } else if (i < adjsRef.current.length - 1) focusAdj(i + 1, col)
+      else focusChip()
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      if (!plain) return
+      const el = e.currentTarget
+      if (el instanceof HTMLInputElement) {
+        const start = el.selectionStart
+        const end = el.selectionEnd
+        const len = el.value.length
+        const prefix = Number(el.dataset.prefix ?? 0) // awalan "Rp " pada input rupiah
+        const allSelected = start === 0 && end === len
+        const canMove =
+          start === null ||
+          allSelected ||
+          (e.key === 'ArrowLeft' ? start <= prefix && (end ?? 0) <= prefix : start === len && end === len)
+        if (!canMove) return
+      }
+      const next = ADJ_COLS[ADJ_COLS.indexOf(col) + (e.key === 'ArrowLeft' ? -1 : 1)]
+      if (!next) return
+      e.preventDefault()
+      focusAdj(i, next)
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      if (!adjCellOk(a, col)) {
+        setAdjHint({ key: a.key, col })
+        return
+      }
+      setAdjHint(null)
+      if (col === 'Nama') focusAdj(i, 'Jenis')
+      else if (col === 'Jenis') focusAdj(i, 'Nominal')
+      else if (i < adjsRef.current.length - 1) focusAdj(i + 1, 'Nama')
+      else focusNotes()
+    }
+  }
+
+  /** Tombol tambah biaya (+ DP, + Transport, ...): panah kiri/kanan antar tombol, atas ke biaya terakhir, bawah ke Keterangan. */
+  const chipNav = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return
+    const chips = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-adjchip]:not(:disabled)'))
+    const at = chips.indexOf(e.currentTarget)
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault()
+      chips[at + (e.key === 'ArrowRight' ? 1 : -1)]?.focus()
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      if (adjsRef.current.length > 0) focusAdj(adjsRef.current.length - 1, 'Nama')
+      else setTimeout(() => document.querySelector<HTMLButtonElement>('[data-addrow]')?.focus(), 0)
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      focusNotes()
+    }
   }
 
   const computed = rows.map((r, i) => {
@@ -439,7 +573,7 @@ export default function NotaForm() {
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i]
       const price = priceOf(r, i)
-      if (!r.typeText.trim() && !r.sizeText.trim() && !r.qty && !price) continue // baris kosong dilewati
+      if (!r.typeText.trim() && !r.sizeText.trim() && !r.qty && !price) continue // baris kosong boleh: jadi spasi di cetak (kosong di akhir diabaikan)
       const { type, size } = resolved[i]
       // Nota lama yang jenis/size-nya sudah dihapus dari master tetap boleh disimpan selama teksnya tidak diubah.
       const legacy = !size && r.typeText === r.origType && r.sizeText === r.origSize && r.origType !== ''
@@ -453,6 +587,7 @@ export default function NotaForm() {
       if (price === '' || toNum(price) < 0)
         return setError(`Baris ${i + 1}: harga belum ada. Isi manual atau tambahkan harga di menu Harga.`)
       items.push({
+        line_no: i + 1, // posisi baris; baris kosong di antaranya menjadi spasi di cetak
         size_id: size?.id ?? null,
         fish_type_code: type?.code ?? r.typeText.trim(),
         size_label: size?.size_label ?? r.sizeText.trim(),
@@ -484,7 +619,7 @@ export default function NotaForm() {
           box_count: Math.max(0, Math.round(toNum(boxCount))),
           bongkar: Math.round(bongkarNum),
           adjustments,
-          notes: '',
+          notes: notes.trim(),
         },
         items,
       )
@@ -506,6 +641,8 @@ export default function NotaForm() {
     setBoxCount('0')
     setBongkar('0')
     setAdjs([])
+    setNotes('')
+    setAdjHint(null)
     setRows([newRow()])
     setError('')
     clearDraft()
@@ -583,9 +720,11 @@ export default function NotaForm() {
                 const typeBad = r.typeBlur && r.typeText.trim() !== '' && !type && !legacy
                 const sizeBad = r.sizeBlur && r.sizeText.trim() !== '' && Boolean(type) && !size && !legacy
                 const sizeOpts = sizeOptionsOf(type)
+                const isBlank = !r.typeText.trim() && !r.sizeText.trim() && !r.qty && price === ''
+                if (!isBlank) filledNo += 1
                 return (
                   <tr key={r.key} data-row={i}>
-                    <td className="c row-no">{i + 1}</td>
+                    <td className="c row-no">{isBlank ? <span className="muted" title="Baris kosong: jadi spasi di cetak nota">–</span> : filledNo}</td>
                     <td data-label="Jenis">
                       <ComboInput
                         autoCapitalize="characters"
@@ -660,6 +799,15 @@ export default function NotaForm() {
                     </td>
                     <td className="r total-cell" data-label="Total (Rp)">{computed[i].total > 0 ? rupiah(computed[i].total) : ''}</td>
                     <td className="c row-del">
+                      <button
+                        className="btn ghost"
+                        aria-label={`Sisipkan baris kosong di bawah baris ${i + 1}`}
+                        title="Sisipkan baris kosong (spasi) di bawah baris ini"
+                        disabled={rows.length >= MAX_ROWS}
+                        onClick={() => insertBlankAfter(r.key)}
+                      >
+                        + Spasi
+                      </button>
                       <button className="btn ghost" aria-label={`Hapus baris ${i + 1}`} onClick={() => removeRow(r.key)}>
                         Hapus
                       </button>
@@ -679,80 +827,112 @@ export default function NotaForm() {
               if (e.key === 'ArrowUp') {
                 e.preventDefault()
                 enterTable()
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                focusAdjEntry()
               }
             }}
             disabled={rows.length >= MAX_ROWS}
           >
             Tambah baris
           </button>
-          <span className="muted">{rows.length} baris.</span>
+          <span className="muted">
+            {rows.length} baris. Baris yang dibiarkan kosong menjadi spasi di cetak nota (mis. pemisah antar jenis); tidak wajib, dan baris kosong di paling bawah diabaikan.
+          </span>
         </div>
       </div>
 
       <div className="card adj-card">
         <div className="adj-head">
           <h2>Biaya tambahan <span className="muted">(opsional)</span></h2>
-          <div className="adj-presets">
-            {PRESETS.map((p) => (
-              <button key={p.label} className="chip" disabled={adjs.length >= ADJ_MAX} onClick={() => addAdj(p.label, p.kind)}>
-                + {p.label}
-              </button>
-            ))}
-            <button className="chip" disabled={adjs.length >= ADJ_MAX} onClick={() => addAdj('', 'plus')}>
-              + Lainnya
-            </button>
-          </div>
         </div>
         {adjs.length === 0 ? (
           <p className="muted adj-empty">Belum ada. Tambahkan jika ada DP, transport, uang makan, dan sebagainya.</p>
         ) : (
           <>
             {adjs.map((a, i) => (
-              <div className="adj-row" key={a.key} data-adj={a.key}>
-                <input
-                  className="input-cell adj-name"
-                  aria-label={`Nama biaya tambahan ${i + 1}`}
-                  placeholder="Nama biaya, mis. DP"
-                  maxLength={24}
-                  autoComplete="off"
-                  value={a.label}
-                  onChange={(e) => updateAdj(a.key, { label: e.target.value })}
-                />
-                <div className="seg" role="group" aria-label={`Jenis biaya tambahan ${i + 1}`}>
-                  <button
-                    type="button"
-                    className={a.kind === 'minus' ? 'on minus' : ''}
-                    aria-pressed={a.kind === 'minus'}
-                    onClick={() => updateAdj(a.key, { kind: 'minus' })}
-                  >
-                    − Kurangi
-                  </button>
-                  <button
-                    type="button"
-                    className={a.kind === 'plus' ? 'on plus' : ''}
-                    aria-pressed={a.kind === 'plus'}
-                    onClick={() => updateAdj(a.key, { kind: 'plus' })}
-                  >
-                    + Tambah
-                  </button>
+              <div className="adj-row" key={a.key} data-adj={a.key} data-adj-idx={i}>
+                <div className="adj-cell adj-name">
+                  <input
+                    className={`input-cell ${adjHint?.key === a.key && adjHint.col === 'Nama' ? 'bad' : ''}`}
+                    data-adjcol="Nama"
+                    aria-label={`Nama biaya tambahan ${i + 1}`}
+                    placeholder="Nama biaya, mis. DP"
+                    maxLength={24}
+                    autoComplete="off"
+                    value={a.label}
+                    onChange={(e) => updateAdj(a.key, { label: e.target.value })}
+                    onKeyDown={(e) => adjNav(e, i, 'Nama')}
+                  />
+                  {adjHint?.key === a.key && adjHint.col === 'Nama' && <span className="cell-hint">Isi nama biaya</span>}
                 </div>
-                <CurrencyInput
-                  className="input-cell r adj-amt"
-                  aria-label={`Nominal biaya tambahan ${i + 1}`}
-                  placeholder="Rp 0"
-                  value={a.amount}
-                  onChange={(v) => updateAdj(a.key, { amount: v })}
-                />
-                <button className="btn ghost" aria-label={`Hapus biaya tambahan ${i + 1}`} onClick={() => setAdjs((p) => p.filter((x) => x.key !== a.key))}>
+                <button
+                  type="button"
+                  className={`kind-toggle ${a.kind}`}
+                  data-adjcol="Jenis"
+                  aria-label={`Jenis biaya tambahan ${i + 1}: ${a.kind === 'minus' ? 'kurangi' : 'tambah'}. Spasi untuk mengganti`}
+                  title="Spasi / klik untuk mengganti. Tekan − atau + untuk memilih langsung."
+                  onClick={() => updateAdj(a.key, { kind: a.kind === 'minus' ? 'plus' : 'minus' })}
+                  onKeyDown={(e) => adjNav(e, i, 'Jenis')}
+                >
+                  {a.kind === 'minus' ? '− Kurangi' : '+ Tambah'}
+                </button>
+                <div className="adj-cell adj-amt">
+                  <CurrencyInput
+                    className={`input-cell r ${adjHint?.key === a.key && adjHint.col === 'Nominal' ? 'bad' : ''}`}
+                    data-adjcol="Nominal"
+                    aria-label={`Nominal biaya tambahan ${i + 1}`}
+                    placeholder="Rp 0"
+                    value={a.amount}
+                    onChange={(v) => updateAdj(a.key, { amount: v })}
+                    onKeyDown={(e) => adjNav(e, i, 'Nominal')}
+                  />
+                  {adjHint?.key === a.key && adjHint.col === 'Nominal' && <span className="cell-hint">Isi nominal</span>}
+                </div>
+                <button className="btn ghost" aria-label={`Hapus biaya tambahan ${i + 1}`} onClick={() => removeAdj(a.key, i)}>
                   Hapus
                 </button>
               </div>
             ))}
             <p className="muted adj-help">
               <strong>Kurangi</strong>: pembayaran ke supplier berkurang (mis. DP). <strong>Tambah</strong>: total bertambah (mis. transport, uang makan).
+              Keyboard: Tab / panah untuk berpindah, Enter lanjut ke kolom berikutnya, spasi atau tombol − / + mengganti Kurangi/Tambah.
             </p>
           </>
         )}
+        <div className="adj-presets">
+          {PRESETS.map((p) => (
+            <button
+              key={p.label}
+              className="chip"
+              data-adjchip
+              disabled={adjs.length >= ADJ_MAX}
+              onClick={() => addAdj(p.label, p.kind)}
+              onKeyDown={chipNav}
+            >
+              + {p.label}
+            </button>
+          ))}
+          <button className="chip" data-adjchip disabled={adjs.length >= ADJ_MAX} onClick={() => addAdj('', 'plus')} onKeyDown={chipNav}>
+            + Lainnya
+          </button>
+        </div>
+      </div>
+
+      <div className="card notes-card">
+        <div className="adj-head">
+          <h2><label htmlFor="notes">Keterangan</label> <span className="muted">(opsional, ikut tercetak di nota)</span></h2>
+          <span className="muted notes-count">{notes.length}/{NOTES_MAX}</span>
+        </div>
+        <textarea
+          id="notes"
+          className="input-cell notes-input"
+          rows={3}
+          maxLength={NOTES_MAX}
+          placeholder="Pemberitahuan untuk supplier, mis. sisa pinjaman atau kondisi ikan. Contoh: 2 box berisi layur pancing, 1 box campuran layur pancing dan jaring."
+          value={notes}
+          onChange={(e) => setNotes(e.target.value.slice(0, NOTES_MAX))}
+        />
       </div>
 
       <div className="card summary">

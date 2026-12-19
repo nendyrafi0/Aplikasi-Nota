@@ -82,6 +82,8 @@ export interface NotaDraft {
 }
 
 export interface DraftItem {
+  /** Posisi baris di form (1, 2, 3, ...). Celah nomor = baris kosong (spasi) yang ikut tercetak. */
+  line_no?: number
   size_id: string | null
   fish_type_code: string
   size_label: string
