@@ -230,12 +230,12 @@ table.grid { width: 100%; border-collapse: collapse; }
   print-color-adjust: exact;
 }
 
-.sheet-head { position: relative; height: calc(14.3mm * var(--s)); }
+.sheet-head { position: relative; height: calc(22.3mm * var(--s)); }
 .sheet-logo { position: absolute; left: calc(9.3mm * var(--s)); top: 0; width: calc(25mm * var(--s)); height: calc(13.1mm * var(--s)); }
 .sheet-title {
   position: absolute;
   left: 41.3%;
-  bottom: calc(4.8mm * var(--s));
+  bottom: calc(12.8mm * var(--s));
   margin: 0;
   font-size: calc(13pt * var(--s));
   font-weight: 700;

@@ -133,7 +133,7 @@ export default function NotaSheet({ notaNo, notaDate, supplier, boxCount, bongka
             ln.kind === 'item' ? (
               <tr key={i}>
                 <td className="c">{ln.no}</td>
-                <td className="in">{ln.item.fish_type_code}</td>
+                <td className="in c">{ln.item.fish_type_code}</td>
                 <td className="in c">{ln.item.size_label}</td>
                 <td className="in r">{kg(ln.item.qty_kg)}</td>
                 <td className="r">{rupiah(ln.item.price)}</td>
